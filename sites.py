@@ -155,24 +155,63 @@ def exposure(base, wordpress):
     return out
 
 
+def is_major_update(current, new, core=False):
+    """Whether going from current to new is a major update. WordPress core's major versions are the
+    first two numbers (7.1 -> 7.2). For plugins and themes it's the first number, or the first two
+    for 0.x versions, as the sites' enable-minor-auto-updates mu-plugin decides."""
+    a, b = version_key(current), version_key(new)
+    depth = 2 if core or a[0] == 0 else 1
+    return a[:depth] != b[:depth]
+
+
+def update_summary(report):
+    """One line for all of a site's waiting updates, or None. Majors show their versions, since they
+    need a person to check them; minors are named only, since sites with the enable-minor-auto-updates
+    mu-plugin install them themselves (one still listed day after day means that isn't happening).
+    Inactive items are listed apart: deleting them is usually better than updating them."""
+    major, minor, inactive = [], [], []
+    wp = report.get("wordpress") or {}
+    if wp.get("update_available"):
+        change = f"WordPress {wp.get('version')} → {wp['update_available']}"
+        (major if is_major_update(wp.get("version", "0"), wp["update_available"], core=True) else minor).append(change)
+    for kind in ("plugins", "themes"):
+        for item in report.get(kind) or []:
+            new = item.get("update_available")
+            if not new:
+                continue
+            name = item.get("name") if kind == "plugins" else f"{item.get('name')} theme"
+            if not item.get("active"):
+                inactive.append(name)
+            elif is_major_update(item.get("version", "0"), new):
+                major.append(f"{name} {item.get('version')} → {new}")
+            else:
+                minor.append(name)
+    total = len(major) + len(minor) + len(inactive)
+    if not total:
+        return None
+    parts = []
+    if major:
+        parts.append(f"major: {', '.join(major)}")
+    if minor:
+        parts.append(f"minor: {', '.join(minor)}")
+    if inactive:
+        parts.append(f"inactive, could be deleted: {', '.join(inactive)}")
+    return f"{total} update{'s' if total != 1 else ''} waiting. " + "; ".join(parts)
+
+
 def health_problems(report, latest_plugin, php_eol, scanner_ip):
     """Problems in a CK Health status report."""
     out = []
     if latest_plugin and version_key(report.get("plugin_version", "0")) < version_key(latest_plugin):
         out.append(f"CK Health is {report.get('plugin_version')}, latest is {latest_plugin} (turn on its auto-updates)")
     wp = report.get("wordpress") or {}
-    if wp.get("update_available"):
-        out.append(f"WordPress {wp.get('version')} has an update waiting: {wp['update_available']}")
     checked = wp.get("updates_last_checked")
     if checked and time.time() - checked > UPDATE_CHECK_STALE_DAYS * 86400:
         out.append(f"WordPress hasn't checked for updates since {date.fromtimestamp(checked)} "
                    f"(WP-Cron may not be running), so its update information is out of date")
-    for kind in ("plugins", "themes"):
-        for item in report.get(kind) or []:
-            if item.get("update_available"):
-                state = "" if item.get("active") else ", inactive"
-                out.append(f"{kind[:-1]} {item.get('name')} {item.get('version')} has an update waiting: "
-                           f"{item['update_available']}{state}")
+    updates = update_summary(report)
+    if updates:
+        out.append(updates)
     php = (report.get("php") or {}).get("version", "")
     eol = php_eol.get(".".join(php.split(".")[:2]))
     if eol:
