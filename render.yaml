@@ -27,6 +27,6 @@ services:
       - key: ALLOW_UNPROTECTED
         value: "evm-dajuht8ae00c73bf9fhg"  # ComSy / Production. Comma-separated environment ids allowed to stay unprotected
       - key: WORDPRESS_CHECKS
-        value: "off"               # on | off. Off until every Linear project has its Live URL
+        value: "on"                # on | off: scan the sites listed in Linear (linear_sites.py, sites.py)
       - key: MODE
         value: alert               # alert | protect

@@ -11,7 +11,7 @@ Daily Render cron job that checks:
   `requirements.txt` is the latest stable release with no known vulnerability, the Python running it
   is the latest release (`PYTHON_VERSION` in `render.yaml`), and the GitHub Actions in
   `.github/workflows` are on their latest major version. Dependabot opens PRs for all of these;
-- with `WORDPRESS_CHECKS=on` (off by default, until every Linear project has its Live URL): the
+- with `WORDPRESS_CHECKS=on` (on in `render.yaml`; off by default when unset): the
   latest release of the CK Health WordPress plugin (`wp-plugin/`) ships no outdated or
   vulnerable dependencies (`plugin_deps.py`), and every website listed in Linear passes the site
   checks below (`linear_sites.py` builds the list, `sites.py` checks it).
