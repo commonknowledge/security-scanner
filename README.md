@@ -41,6 +41,13 @@ Sites we no longer maintain keep their `Live URL` and also get the `no-maintaine
 they're still scanned. Archived projects are included too. Archiving doesn't mean a site stopped
 being ours, so only the label marks a site as not maintained.
 
+**Maintenance notes.** To give a project some context in the digest (say, "not started yet; the
+old Live URL was a site we didn't build"), add a document to the project called `Maintenance notes`.
+Wherever the project appears in the digest, its first paragraph is quoted under the project's lines,
+once per section and cut to 200 characters, with a link to the document. Put the one-sentence
+summary first and any detail after it. If the notes are kept outside Linear, a project link called
+`Maintenance notes` works too, but the digest can only link to it.
+
 ## Site checks
 
 Every site listed in Linear (`sites.py`). A site listed on several projects is checked once.

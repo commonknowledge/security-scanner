@@ -16,7 +16,7 @@ A site we no longer maintain keeps its `Live URL` and gets the `no-maintained-we
 It is still scanned, so each site carries `maintained`. Archived projects are included: archiving a
 project doesn't mean its site stopped being ours, so only the label counts.
 """
-import json, urllib.error, urllib.request
+import json, re, urllib.error, urllib.request
 from datetime import datetime, timedelta, timezone
 
 API = "https://api.linear.app/graphql"
@@ -25,6 +25,8 @@ NOT_LIVE_YET = {"design & build"}  # may not be live yet: only reported on days 
 LINK_KINDS = {"live url": "live", "staging url": "staging"}
 NO_WEBSITE = "no-website"
 NOT_MAINTAINED = "no-maintained-website"
+NOTES = "maintenance notes"  # a project document (or link) with this name is quoted in the digest
+NOTE_LENGTH = 200
 ACTIVITY_WINDOW = timedelta(hours=25)  # the scan runs daily; an hour's overlap so nothing falls between runs
 
 PROJECTS = """
@@ -39,6 +41,7 @@ query Projects($after: String) {
       status { name }
       labels(first: 20) { nodes { name } }
       externalLinks(first: 50, includeArchived: true) { nodes { label url archivedAt } }
+      documents(first: 1, filter: { title: { eqIgnoreCase: "Maintenance notes" } }) { nodes { url content } }
     }
   }
 }
@@ -91,13 +94,42 @@ def current_links(project):
             if not l.get("archivedAt") or (archived and abs((_when(l["archivedAt"]) - archived).total_seconds()) < 120)]
 
 
+def summary(markdown):
+    """A note's first paragraph as one plain line, cut to NOTE_LENGTH: the rest stays in Linear."""
+    para = next((b for b in re.split(r"\n\s*\n", markdown or "") if b.strip()), "")
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", para)  # links and images: keep the text
+    text = re.sub(r"^\s*(#+|[*+-]|\d+\.)\s+", "", text, flags=re.M)  # headings, list markers
+    text = " ".join(re.sub(r"[*_`~]+", "", text).split())
+    return text if len(text) <= NOTE_LENGTH else text[:NOTE_LENGTH - 1].rstrip() + "…"
+
+
+def note(project, links):
+    """The project's maintenance note as {text, url}, or None. A document is quoted; a link (notes
+    kept outside Linear) can only be linked to."""
+    doc = (project.get("documents") or {}).get("nodes") or []
+    if doc:
+        return {"text": summary(doc[0].get("content")), "url": doc[0]["url"]}
+    link = next((l for l in links if (l.get("label") or "").strip().lower() == NOTES), None)
+    return {"text": "", "url": link["url"].strip()} if link else None
+
+
+def note_line(project, n):
+    """The digest's continuation line for a project's maintenance note."""
+    return f"\n  Note on {project}: " + (f"{n['text']} ({n['url']})" if n["text"] else n["url"])
+
+
 def _fetch(api_key):
-    """Every project, archived too but not deleted (trashed), as {name, url, status, archived, labels, links: [{label, url}]}."""
-    return [{"name": p["name"], "url": p["url"], "status": (p.get("status") or {}).get("name", ""),
-             "archived": bool(p.get("archivedAt")),
-             "labels": [l["name"] for l in p["labels"]["nodes"]],
-             "links": current_links(p)}
-            for p in _paged(api_key, PROJECTS, "projects") if not p.get("trashed")]
+    """Every project, archived too but not deleted (trashed), as
+    {name, url, status, archived, labels, links: [{label, url}], note: {text, url} | None}."""
+    out = []
+    for p in _paged(api_key, PROJECTS, "projects"):
+        if p.get("trashed"):
+            continue
+        links = current_links(p)
+        out.append({"name": p["name"], "url": p["url"], "status": (p.get("status") or {}).get("name", ""),
+                    "archived": bool(p.get("archivedAt")), "labels": [l["name"] for l in p["labels"]["nodes"]],
+                    "links": links, "note": note(p, links)})
+    return out
 
 
 def _active(api_key, now=None):
@@ -110,38 +142,50 @@ def classify(projects, active=frozenset()):
     """(sites, problems) from projects shaped like _fetch's output.
 
     active: URLs of projects with recent issue activity (see _active).
-    sites: [{project, project_url, kind ("live" | "staging"), url, maintained}]
+    sites: [{project, project_url, kind ("live" | "staging"), url, maintained, note}]
+    problems: digest lines; a project's maintenance note follows its last one.
     """
     sites, problems = [], []
     for p in projects:
-        status = p["status"].strip().lower()
-        if status not in IN_SCOPE:
+        if p["status"].strip().lower() not in IN_SCOPE:
             continue
-        labels = {l.strip().lower() for l in p["labels"]}
-        maintained = NOT_MAINTAINED not in labels
-        found = [(LINK_KINDS[l["label"].strip().lower()], l["url"].strip()) for l in p["links"]
-                 if (l.get("label") or "").strip().lower() in LINK_KINDS]
-        where = f"{p['name']} ({p['url']})"
-        if NO_WEBSITE in labels:
-            if found:
-                problems.append(f"LINEAR: project has a site link but is labelled {NO_WEBSITE}: {where}")
-            if NOT_MAINTAINED in labels:
-                problems.append(f"LINEAR: project is labelled both {NO_WEBSITE} and {NOT_MAINTAINED}: {where}")
+        found, lines = _classify_project(p, p["url"] in active)
+        sites += found
+        if lines and p.get("note"):
+            lines[-1] += note_line(p["name"], p["note"])
+        problems += lines
+    return sites, problems
+
+
+def _classify_project(p, active):
+    """(sites, problems) for one in-scope project."""
+    sites, problems = [], []
+    status = p["status"].strip().lower()
+    labels = {l.strip().lower() for l in p["labels"]}
+    maintained = NOT_MAINTAINED not in labels
+    found = [(LINK_KINDS[l["label"].strip().lower()], l["url"].strip()) for l in p["links"]
+             if (l.get("label") or "").strip().lower() in LINK_KINDS]
+    where = f"{p['name']} ({p['url']})"
+    if NO_WEBSITE in labels:
+        if found:
+            problems.append(f"LINEAR: project has a site link but is labelled {NO_WEBSITE}: {where}")
+        if NOT_MAINTAINED in labels:
+            problems.append(f"LINEAR: project is labelled both {NO_WEBSITE} and {NOT_MAINTAINED}: {where}")
+        return sites, problems
+    has_live = any(kind == "live" for kind, _ in found)
+    if status in NOT_LIVE_YET and not has_live:
+        if active:
+            missing = "Live URL" if any(kind == "staging" for kind, _ in found) else "Staging URL or Live URL"
+            problems.append(f"LINEAR: issues changed in the last day, but there's no {missing} yet "
+                            f"({p['status']}): {where}")
+    elif not has_live:
+        problems.append(f"LINEAR: no Live URL link and no {NO_WEBSITE} label ({p['status']}): {where}")
+    for kind, url in found:
+        if not url.lower().startswith(("http://", "https://")):
+            problems.append(f"LINEAR: {kind} URL isn't a web address ({url!r}): {where}")
             continue
-        has_live = any(kind == "live" for kind, _ in found)
-        if status in NOT_LIVE_YET and not has_live:
-            if p["url"] in active:
-                missing = "Live URL" if any(kind == "staging" for kind, _ in found) else "Staging URL or Live URL"
-                problems.append(f"LINEAR: issues changed in the last day, but there's no {missing} yet "
-                                f"({p['status']}): {where}")
-        elif not has_live:
-            problems.append(f"LINEAR: no Live URL link and no {NO_WEBSITE} label ({p['status']}): {where}")
-        for kind, url in found:
-            if not url.lower().startswith(("http://", "https://")):
-                problems.append(f"LINEAR: {kind} URL isn't a web address ({url!r}): {where}")
-                continue
-            sites.append({"project": p["name"], "project_url": p["url"], "kind": kind, "url": url,
-                          "maintained": maintained})
+        sites.append({"project": p["name"], "project_url": p["url"], "kind": kind, "url": url,
+                      "maintained": maintained, "note": p.get("note")})
     return sites, problems
 
 

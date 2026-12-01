@@ -22,6 +22,7 @@ two groups, reported separately.
 import base64, collections, json, os, re, socket, ssl, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import linear_sites
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = "ck-security-scanner (+https://github.com/commonknowledge/security-scanner)"
@@ -85,11 +86,15 @@ def is_wordpress(body, headers, host):
 
 def unique_sites(sites):
     """Merge Linear's site entries by URL: one site can be listed on several projects.
-    It counts as maintained if any of them is, and as live if any of them lists it as live."""
+    It counts as maintained if any of them is, and as live if any of them lists it as live.
+    notes: {project: maintenance note} for the projects that have one."""
     merged = {}
     for s in sites:
         key = s["url"].strip().rstrip("/").lower()
-        m = merged.setdefault(key, {"url": s["url"].strip(), "kind": s["kind"], "maintained": False, "projects": []})
+        m = merged.setdefault(key, {"url": s["url"].strip(), "kind": s["kind"], "maintained": False, "projects": [],
+                                    "notes": {}})
+        if s.get("note"):
+            m["notes"][s["project"]] = s["note"]
         m["maintained"] |= s["maintained"]
         m["kind"] = "live" if "live" in (m["kind"], s["kind"]) else "staging"
         if s["project"] not in m["projects"]:
@@ -332,12 +337,21 @@ def problems(sites, signing_key=None, github_token=None, workers=8):
     seen.pop(None, None)
     scanner_ip = seen.most_common(1)[0][0] if seen and seen.most_common(1)[0][1] >= 2 else None
     maintained, not_maintained = [], []
+    noted = {True: set(), False: set()}  # by section (maintained or not): a project's note shows once in each
     for r in results:
         lines = list(r["problems"])
         if r["report"]:
             lines += health_problems(r["report"], latest_plugin, php_eol, scanner_ip)
+        if not lines:
+            continue
         label = f"{r['site']['url']} ({r['site']['kind']}, {' / '.join(r['site']['projects'])})"
-        (maintained if r["site"]["maintained"] else not_maintained).extend(f"{label}: {l}" for l in lines)
+        lines = [f"{label}: {l}" for l in lines]
+        shown = noted[r["site"]["maintained"]]
+        for project, n in r["site"]["notes"].items():
+            if project not in shown:
+                shown.add(project)
+                lines[-1] += linear_sites.note_line(project, n)
+        (maintained if r["site"]["maintained"] else not_maintained).extend(lines)
     if not callable(sign):
         maintained.insert(0, sign)
     checked = sum(not r["skip"] for r in results)
